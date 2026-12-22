@@ -63,7 +63,9 @@ jobs:
         run: |
           # 预接受许可证（yes 的 broken pipe 是 sdkmanager 提前关闭 stdin，无害）
           (yes | sdkmanager --licenses > /dev/null 2>&1) || true
-          sdkmanager "platforms;android-28" "platforms;android-34" "platforms;android-35"
+          sdkmanager "platforms;android-28" "platforms;android-34" "platforms;android-35" "platforms;android-36"
+          # API 37 尚未发布，尝试安装但失败不阻断构建（Google 一发布就会自动带上）
+          sdkmanager "platforms;android-37" 2>/dev/null && echo "android-37 installed" || echo "android-37 not available yet, skipped"
 
       - name: Download ARM64 build-tools and platform-tools
         run: |
@@ -120,7 +122,7 @@ jobs:
             ## Android SDK ARM64 构建
 
             - **构建日期**: ${{ steps.date.outputs.date }}
-            - **平台**: platforms;android-28, android-34, android-35
+            - **平台**: platforms;android-28, android-34, android-35, android-36（另尝试 android-37，未发布则跳过）
             - **build-tools**: lzhiyong ARM64 静态编译版 (37.0.0)
             - **platform-tools**: lzhiyong ARM64 静态编译版 (37.0.0)
             - **JDK**: Temurin 17

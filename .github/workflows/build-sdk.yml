@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: sdk-build
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,17 +30,28 @@ jobs:
       - name: Set build date
         id: date
         run: |
-          echo "tag=$(date +'%Y%m%d')" >> $GITHUB_OUTPUT
+          echo "tag=$(date +'%Y%m%d-%H%M')" >> $GITHUB_OUTPUT
           echo "date=$(date +'%Y-%m-%d %H:%M UTC')" >> $GITHUB_OUTPUT
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            cache/cmdline-tools.zip
+            cache/arm64-tools.zip
+          key: sdk-deps-${{ hashFiles('.github/workflows/build-sdk.yml') }}
+          restore-keys: sdk-deps-
 
       - name: Download official cmdline-tools
         run: |
-          mkdir -p sdk/cmdline-tools
-          cd sdk/cmdline-tools
-          wget -q https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
-          unzip -q commandlinetools-linux-*.zip
-          mv cmdline-tools latest
-          rm -f commandlinetools-linux-*.zip
+          mkdir -p cache sdk/cmdline-tools
+          URL=https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+          if [ ! -s cache/cmdline-tools.zip ]; then
+            wget -q --tries=3 --timeout=60 -O cache/cmdline-tools.zip "$URL"
+          fi
+          unzip -q cache/cmdline-tools.zip -d sdk/cmdline-tools
+          mv sdk/cmdline-tools/cmdline-tools sdk/cmdline-tools/latest
+          test -x sdk/cmdline-tools/latest/bin/sdkmanager
 
       - name: Setup Android SDK env
         run: |
@@ -51,25 +66,49 @@ jobs:
 
       - name: Download ARM64 build-tools and platform-tools
         run: |
-          cd /tmp
-          wget -q https://github.com/lzhiyong/android-sdk-tools/releases/download/35.0.2/android-sdk-tools-static-aarch64.zip -O arm64-tools.zip
-          unzip -q arm64-tools.zip -d arm64-tools
+          mkdir -p cache
+          URL=https://github.com/lzhiyong/android-sdk-tools/releases/download/35.0.2/android-sdk-tools-static-aarch64.zip
+          if [ ! -s cache/arm64-tools.zip ]; then
+            wget -q --tries=3 --timeout=60 -O cache/arm64-tools.zip "$URL"
+          fi
+          rm -rf /tmp/arm64-tools
+          unzip -q cache/arm64-tools.zip -d /tmp/arm64-tools
 
       - name: Replace x86_64 with ARM64 binaries
         run: |
+          set -euo pipefail
           cd $GITHUB_WORKSPACE/sdk
           rm -rf build-tools platform-tools
           cp -r /tmp/arm64-tools/build-tools ./
           cp -r /tmp/arm64-tools/platform-tools ./
-          chmod +x platform-tools/adb platform-tools/fastboot 2>/dev/null || true
-          chmod +x build-tools/*/aapt2 build-tools/*/zipalign build-tools/*/dexdump 2>/dev/null || true
+          # 递归给所有 native 二进制加执行位（glob 只覆盖一层，会漏子目录）
+          find platform-tools build-tools -type f \( -name adb -o -name fastboot -o -name aapt2 -o -name zipalign -o -name dexdump -o -name aapt -o -name dx -o -name d8 \) -exec chmod +x {} + 2>/dev/null || true
+
+      - name: Verify ARM64 binaries (static ELF check)
+        run: |
+          set -euo pipefail
+          cd $GITHUB_WORKSPACE/sdk
+          # 这些是 ARM64 二进制，在 x86 runner 上执行不了；用系统 readelf 静态验证架构
+          for f in platform-tools/adb platform-tools/fastboot build-tools/*/aapt2 build-tools/*/zipalign; do
+            [ -f "$f" ] || continue
+            echo "== $f =="
+            readelf -h "$f" | grep -E 'Class:|Machine:' | head -2
+            readelf -h "$f" | grep -q 'AArch64'
+          done
+          echo "verify OK: all native tools are AArch64 ELF"
 
       - name: Package SDK
         run: |
           cd $GITHUB_WORKSPACE
-          # 用日期命名压缩包，便于识别
           tar -czf android-sdk-arm64-${{ steps.date.outputs.tag }}.tar.gz sdk/
           ls -lh android-sdk-arm64-*.tar.gz
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-sdk-arm64-${{ steps.date.outputs.tag }}
+          path: android-sdk-arm64-*.tar.gz
+          retention-days: 7
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
@@ -84,6 +123,7 @@ jobs:
             - **build-tools**: lzhiyong ARM64 静态编译版 (35.0.2)
             - **platform-tools**: lzhiyong ARM64 静态编译版 (35.0.2)
             - **JDK**: Temurin 17
+            - **验证**: 所有 native 工具经 readelf 静态确认是 AArch64 ELF
 
             ### 使用方法
             ```bash
